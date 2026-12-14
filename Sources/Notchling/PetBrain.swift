@@ -52,6 +52,7 @@ final class PetBrain: ObservableObject {
         static let shakeReversals = 4
         static let ringWhileAsleepAbove: Double = 70
         static let sweatAbove: Double = 90
+        static let bannerHoverDelay: Double = 0.9     // longer, so you can click the banner
     }
 
     private enum Keys {
@@ -87,6 +88,9 @@ final class PetBrain: ObservableObject {
     @Published private(set) var musicPlaying = false
     @Published private(set) var usageGlance: Double?      // tightest Claude limit, 0–100
     @Published private(set) var usageRows = 0
+    /// The alert being shown in the notch (nil when there isn't one).
+    @Published private(set) var alert: NotchAlert?
+    @Published private(set) var cheering = false
 
     @Published private(set) var name: String
     @Published private(set) var keysToday: Int
@@ -110,6 +114,9 @@ final class PetBrain: ObservableObject {
     private var lastWokeAt: Double = 0
     private var lastMusicAt: Double = -1000
     private var lastSweatAt: Double = 0
+    private var cheerUntil: Double = 0
+    private var lastTapAt: Double = 0
+    private var mouseInsideBanner = false
     private var recentKeys: [Double] = []
     private var reversals: [Double] = []
     private var lastShakeSign: Double = 0
@@ -164,7 +171,12 @@ final class PetBrain: ObservableObject {
 
     // MARK: - Derived state for the views
 
-    var wantsMouseEvents: Bool { expanded && mouseInsidePanel }
+    var wantsMouseEvents: Bool {
+        (expanded && mouseInsidePanel) || (showingBanner && mouseInsideBanner)
+    }
+
+    /// An alert is popping out of the notch (the open panel hides it).
+    var showingBanner: Bool { alert != nil && !expanded }
     var isResting: Bool { asleep && !expanded }
 
     var look: EyeLook {
@@ -174,6 +186,7 @@ final class PetBrain: ObservableObject {
         case .loved: return .love
         case .eating, .awake:
             if surprised { return .surprised }
+            if cheering { return .happy }
             if activity == .eating && typingFast { return .happy }
             if blinking { return .blink }
             if drowsy { return .sleepy }
@@ -193,7 +206,7 @@ final class PetBrain: ObservableObject {
     var isHungry: Bool { belly < Tuning.hungryBelow }
 
     /// Bobs along while Spotify is playing.
-    var dancing: Bool { musicPlaying && activity == .awake && !drowsy && !surprised }
+    var dancing: Bool { musicPlaying && activity == .awake && !drowsy && !surprised && !showingBanner }
 
     /// Asleep, but a Claude limit is close enough that it keeps a sliver
     /// of chin out so the usage ring stays visible.
@@ -227,6 +240,9 @@ final class PetBrain: ObservableObject {
     var bodySize: CGSize {
         let g = geometry
         if expanded { return g.expandedSize(rows: usageRows) }
+        if showingBanner {
+            return CGSize(width: max(g.notchWidth + 190, 380), height: g.notchHeight + 40 + (squash ? 3 : 0))
+        }
         switch activity {
         case .asleep:
             if sleepingLightly {
@@ -243,14 +259,17 @@ final class PetBrain: ObservableObject {
         }
     }
 
-    var topRadius: CGFloat { expanded ? 10 : (activity == .asleep ? 4 : 7) }
-    var bottomRadius: CGFloat { expanded ? 26 : (activity == .asleep ? 8 : 13) }
+    var topRadius: CGFloat { expanded || showingBanner ? 10 : (activity == .asleep ? 4 : 7) }
+    var bottomRadius: CGFloat { expanded ? 26 : (showingBanner ? 20 : (activity == .asleep ? 8 : 13)) }
 
     /// Centre of the face, in the body's own coordinates.
     var faceCenter: CGPoint {
         let g = geometry
         if expanded {
             return CGPoint(x: PanelLayout.faceX, y: g.notchHeight + PanelLayout.faceDrop)
+        }
+        if showingBanner {
+            return CGPoint(x: 36, y: g.notchHeight + 19)
         }
         let y: CGFloat
         switch activity {
@@ -307,9 +326,11 @@ final class PetBrain: ObservableObject {
         secondsSinceKey: Double,
         musicPlaying playing: Bool,
         usageGlance glance: Double?,
-        usageRows rows: Int
+        usageRows rows: Int,
+        alert incoming: NotchAlert?
     ) {
         senseWorld(now: now, musicPlaying: playing, usageGlance: glance, usageRows: rows)
+        senseAlert(now: now, incoming: incoming)
         senseKeyboard(now: now, secondsSinceKey: secondsSinceKey)
         let moved = senseMouse(now: now, dt: dt, mouse: mouse)
         updateHover(now: now, mouse: mouse)
@@ -331,19 +352,54 @@ final class PetBrain: ObservableObject {
         if playing { lastMusicAt = now }
 
         let rounded = glance.map { $0.rounded() }
-        if rounded != usageGlance {
-            // A limit just reset: celebrate.
-            if let old = usageGlance, let new = rounded, old >= 80, new <= old - 40 {
-                spawnWord("refilled!", now: now)
-                spawnHearts(now: now)
-            }
-            usageGlance = rounded
-        }
+        if rounded != usageGlance { usageGlance = rounded }
         if rows != usageRows { usageRows = rows }
 
         // Nervous sweat when a Claude limit is nearly used up.
         if let tight = usageGlance, tight >= Tuning.sweatAbove,
            !asleep, !expanded, now - lastSweatAt > 6 {
+            lastSweatAt = now
+            spawnSweat(now: now)
+        }
+    }
+
+    /// Reacts when a new alert arrives, and keeps tapping on the glass while
+    /// Claude is waiting for you.
+    private func senseAlert(now: Double, incoming: NotchAlert?) {
+        if incoming?.id != alert?.id || incoming?.title != alert?.title || incoming?.subtitle != alert?.subtitle {
+            let isNew = incoming != nil && incoming?.id != alert?.id
+            alert = incoming
+            if let incoming, isNew {
+                if asleep { wake(now: now, startled: incoming.kind == .claudeNeedsYou) }
+                switch incoming.kind {
+                case .claudeNeedsYou:
+                    surprisedUntil = now + 0.8
+                    spawnWord("!", now: now)
+                case .claudeDone:
+                    cheerUntil = now + 2.5
+                    spawnWord("done!", now: now)
+                case .usageWarning:
+                    lastSweatAt = 0      // sweat straight away
+                case .usageReset:
+                    cheerUntil = now + 2
+                    spawnWord("refilled!", now: now)
+                    spawnHearts(now: now)
+                case .saved:
+                    lovedUntil = now + 1.6
+                    spawnWord("saved!", now: now)
+                    spawnHearts(now: now)
+                }
+            }
+        }
+
+        // Tap tap tap on the glass.
+        if alert?.kind == .claudeNeedsYou, !expanded, now - lastTapAt > 1.3 {
+            lastTapAt = now
+            squash = true
+            squashEndAt = now + 0.12
+        }
+        // Worried sweat for limit warnings.
+        if alert?.kind == .usageWarning, now - lastSweatAt > 3 {
             lastSweatAt = now
             spawnSweat(now: now)
         }
@@ -405,9 +461,11 @@ final class PetBrain: ObservableObject {
             mouseInsidePanel = false
             let notch = g.hangingRect(CGSize(width: g.notchWidth, height: g.notchHeight))
             let zone = notch.union(g.hangingRect(bodySize)).insetBy(dx: -4, dy: -4)
+            mouseInsideBanner = showingBanner && zone.contains(mouse)
+            let delay = showingBanner ? Tuning.bannerHoverDelay : Tuning.hoverDelay
             if zone.contains(mouse) {
                 if hoverAt == nil { hoverAt = now }
-                if let since = hoverAt, now - since > Tuning.hoverDelay {
+                if let since = hoverAt, now - since > delay {
                     setExpanded(true, now: now)
                 }
             } else {
@@ -456,6 +514,8 @@ final class PetBrain: ObservableObject {
 
         let isSurprised = now < surprisedUntil
         if isSurprised != surprised { surprised = isSurprised }
+        let isCheering = now < cheerUntil
+        if isCheering != cheering { cheering = isCheering }
 
         recentKeys.removeAll { now - $0 > 2 }
         let fast = recentKeys.count >= 10       // 5+ keys a second
@@ -498,7 +558,10 @@ final class PetBrain: ObservableObject {
             // Typing with the mouse parked: watch the keyboard.
             target = now - lastMouseMoveAt > 0.8 ? CGPoint(x: 0, y: 1) : gazeToward(mouse)
         case .awake, .loved:
-            if bellyExact < Tuning.hungryBelow && now - lastMouseMoveAt > 4 {
+            if showingBanner && now - lastMouseMoveAt > 1 {
+                // Glance at the message it's showing you.
+                target = CGPoint(x: 0.6, y: 0.1)
+            } else if bellyExact < Tuning.hungryBelow && now - lastMouseMoveAt > 4 {
                 // Hungry and bored: stare at the keyboard, glancing side to side.
                 let side: CGFloat = Int(now / 1.8) % 2 == 0 ? -0.35 : 0.35
                 target = CGPoint(x: side, y: 1)

@@ -8,7 +8,9 @@ struct ExpandedPanel: View {
     @ObservedObject var brain: PetBrain
     @ObservedObject var spotify: SpotifyMonitor
     @ObservedObject var usage: UsageMonitor
-    let openAccounts: @MainActor () -> Void
+    @ObservedObject var library: SpotifyLibrary
+    @ObservedObject var claude: ClaudeSessionMonitor
+    let openSettings: @MainActor () -> Void
 
     var body: some View {
         let top = brain.geometry.notchHeight
@@ -43,7 +45,7 @@ struct ExpandedPanel: View {
                 .padding(.top, top + 12)
 
             // Now playing
-            MusicCard(spotify: spotify)
+            MusicCard(spotify: spotify, library: library, openSettings: openSettings)
                 .frame(width: width - PanelLayout.musicX - inset, height: 92, alignment: .topLeading)
                 .padding(.leading, PanelLayout.musicX)
                 .padding(.top, top + 14)
@@ -55,7 +57,7 @@ struct ExpandedPanel: View {
                 .padding(.leading, inset)
                 .padding(.top, top + PanelLayout.topSection - 4)
 
-            UsageSection(usage: usage, openAccounts: openAccounts)
+            UsageSection(usage: usage, claude: claude, openSettings: openSettings)
                 .frame(width: width - inset * 2, alignment: .topLeading)
                 .padding(.leading, inset)
                 .padding(.top, top + PanelLayout.topSection + 2)
@@ -168,13 +170,14 @@ struct PillButton: View {
 struct IconButton: View {
     let symbol: String
     var size: CGFloat = 12
+    var tint: Color = Color.white.opacity(0.9)
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: size, weight: .bold))
-                .foregroundStyle(Color.white.opacity(0.9))
+                .foregroundStyle(tint)
                 .frame(width: 24, height: 22)
                 .contentShape(Rectangle())
         }
@@ -187,6 +190,8 @@ struct IconButton: View {
 @MainActor
 struct MusicCard: View {
     @ObservedObject var spotify: SpotifyMonitor
+    @ObservedObject var library: SpotifyLibrary
+    let openSettings: @MainActor () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -213,6 +218,7 @@ struct MusicCard: View {
                                 spotify.playPause()
                             }
                             IconButton(symbol: "forward.fill") { spotify.next() }
+                            SaveButton(track: track, library: library, openSettings: openSettings)
                         }
                         .padding(.top, 2)
                     }
@@ -236,6 +242,42 @@ struct MusicCard: View {
                     .font(.system(size: 9.5, weight: .medium, design: .rounded))
                     .foregroundStyle(UsageStyle.color(for: 70))
                     .lineLimit(2)
+            } else if let problem = library.lastError {
+                Text(problem)
+                    .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                    .foregroundStyle(UsageStyle.color(for: 70))
+                    .lineLimit(1)
+            }
+        }
+    }
+}
+
+/// The heart: saves the playing track to your chosen playlist.
+@MainActor
+struct SaveButton: View {
+    let track: NowPlaying
+    @ObservedObject var library: SpotifyLibrary
+    let openSettings: @MainActor () -> Void
+
+    private static let pink = Color(red: 1.0, green: 0.42, blue: 0.62)
+
+    var body: some View {
+        let saved = library.isSaved(track.trackID)
+        if library.savingURI == track.trackID {
+            ProgressView()
+                .controlSize(.mini)
+                .frame(width: 24, height: 22)
+        } else {
+            IconButton(
+                symbol: saved ? "heart.fill" : "heart",
+                size: 13,
+                tint: saved ? SaveButton.pink : Color.white.opacity(library.isReady ? 0.9 : 0.4)
+            ) {
+                if library.isReady {
+                    library.save(track)
+                } else {
+                    openSettings()     // not set up yet: take them to Settings
+                }
             }
         }
     }
@@ -278,7 +320,8 @@ struct ProgressLine: View {
 @MainActor
 struct UsageSection: View {
     @ObservedObject var usage: UsageMonitor
-    let openAccounts: @MainActor () -> Void
+    @ObservedObject var claude: ClaudeSessionMonitor
+    let openSettings: @MainActor () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -300,11 +343,17 @@ struct UsageSection: View {
 
                 Spacer(minLength: 0)
 
+                if claude.waitingCount > 0 {
+                    Label("\(claude.waitingCount) waiting for you", systemImage: "hand.raised.fill")
+                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                        .foregroundStyle(UsageStyle.color(for: 70))
+                }
+
                 IconButton(symbol: "arrow.clockwise", size: 10) {
                     Task { await usage.refresh() }
                 }
-                PillButton(title: "Accounts…", symbol: "person.2.fill") {
-                    openAccounts()
+                PillButton(title: "Settings…", symbol: "gearshape.fill") {
+                    openSettings()
                 }
             }
             .frame(height: PanelLayout.header)
@@ -312,13 +361,18 @@ struct UsageSection: View {
             if usage.entries.isEmpty {
                 Text(usage.isRefreshing
                      ? "Looking for Claude accounts…"
-                     : "No accounts yet. Sign in to Claude Code, or add one under Accounts…")
+                     : "No accounts yet. Sign in to Claude Code, or add one under Settings…")
                     .font(.system(size: 11, weight: .medium, design: .rounded))
                     .foregroundStyle(Color.white.opacity(0.55))
                     .frame(height: PanelLayout.row, alignment: .leading)
             } else {
                 ForEach(usage.entries.prefix(PanelLayout.maxRows)) { entry in
-                    UsageRow(entry: entry)
+                    UsageRow(
+                        entry: entry,
+                        sessionLimitAt: usage.forecasts[LimitWindow.key(entry.id, .session)],
+                        weeklyLimitAt: usage.forecasts[LimitWindow.key(entry.id, .weekly)],
+                        history: usage.sparkline(for: entry.id)
+                    )
                 }
             }
         }
@@ -334,6 +388,9 @@ struct UsageSection: View {
 
 struct UsageRow: View {
     let entry: UsageEntry
+    var sessionLimitAt: Date? = nil
+    var weeklyLimitAt: Date? = nil
+    var history: [Double] = []
 
     private var icon: String {
         switch entry.source {
@@ -366,7 +423,7 @@ struct UsageRow: View {
                         .fixedSize()
                 }
             }
-            .frame(width: 176, alignment: .leading)
+            .frame(width: 150, alignment: .leading)
 
             if let status = entry.status {
                 Text(status)
@@ -376,8 +433,10 @@ struct UsageRow: View {
             } else if entry.source == .admin {
                 SpendText(month: entry.monthSpend ?? 0, today: entry.todaySpend ?? 0)
             } else {
-                MiniBar(title: "5h", window: entry.session)
-                MiniBar(title: "week", window: entry.weekly)
+                MiniBar(title: "5h", window: entry.session, limitAt: sessionLimitAt)
+                MiniBar(title: "week", window: entry.weekly, limitAt: weeklyLimitAt)
+                Sparkline(values: history)
+                    .frame(width: 46, height: 14)
             }
 
             Spacer(minLength: 0)
@@ -389,6 +448,8 @@ struct UsageRow: View {
 struct MiniBar: View {
     let title: String
     let window: UsageWindow?
+    /// When it'll run out at the current pace (only set if that's before it resets).
+    var limitAt: Date? = nil
 
     var body: some View {
         let percent = window?.percent ?? 0
@@ -401,17 +462,25 @@ struct MiniBar: View {
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.white.opacity(0.12))
                 Capsule().fill(UsageStyle.color(for: percent))
-                    .frame(width: max(4, 60 * CGFloat(min(percent, 100) / 100)))
+                    .frame(width: max(4, 56 * CGFloat(min(percent, 100) / 100)))
             }
-            .frame(width: 60, height: 5)
+            .frame(width: 56, height: 5)
             Text(window.map { "\(Int($0.percent.rounded()))%" } ?? "–")
                 .font(.system(size: 10.5, weight: .bold, design: .rounded).monospacedDigit())
                 .foregroundStyle(Color.white.opacity(0.9))
                 .frame(width: 32, alignment: .leading)
-            Text(UsageStyle.resetText(window?.resetsAt))
-                .font(.system(size: 9, weight: .medium, design: .rounded).monospacedDigit())
-                .foregroundStyle(Color.white.opacity(0.35))
-                .frame(width: 44, alignment: .leading)
+            if let limitAt {
+                // On pace to run out before it resets.
+                Text("out \(UsageAlertRules.clock(limitAt, now: Date()))")
+                    .font(.system(size: 9, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(UsageStyle.color(for: 90))
+                    .frame(width: 56, alignment: .leading)
+            } else {
+                Text(UsageStyle.resetText(window?.resetsAt))
+                    .font(.system(size: 9, weight: .medium, design: .rounded).monospacedDigit())
+                    .foregroundStyle(Color.white.opacity(0.35))
+                    .frame(width: 56, alignment: .leading)
+            }
         }
     }
 }
@@ -431,6 +500,37 @@ struct SpendText: View {
             Text("·  \(String(format: "$%.2f", today)) today")
                 .font(.system(size: 10, weight: .medium, design: .rounded).monospacedDigit())
                 .foregroundStyle(Color.white.opacity(0.45))
+        }
+    }
+}
+
+/// The last few hours of a 5-hour limit, as a tiny line.
+struct Sparkline: View {
+    let values: [Double]
+
+    var body: some View {
+        GeometryReader { proxy in
+            if values.count >= 2 {
+                let points = Sparkline.points(values, in: proxy.size)
+                Path { path in
+                    path.move(to: points[0])
+                    for point in points.dropFirst() { path.addLine(to: point) }
+                }
+                .stroke(Color.white.opacity(0.45), style: StrokeStyle(lineWidth: 1.2, lineCap: .round, lineJoin: .round))
+
+                Circle()
+                    .fill(UsageStyle.color(for: values.last ?? 0))
+                    .frame(width: 3.5, height: 3.5)
+                    .position(points[points.count - 1])
+            }
+        }
+    }
+
+    static func points(_ values: [Double], in size: CGSize) -> [CGPoint] {
+        let step = size.width / CGFloat(max(1, values.count - 1))
+        return values.enumerated().map { index, value in
+            let clamped = CGFloat(min(max(value, 0), 100) / 100)
+            return CGPoint(x: CGFloat(index) * step, y: size.height - clamped * size.height)
         }
     }
 }

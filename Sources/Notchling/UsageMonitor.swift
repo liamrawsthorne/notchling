@@ -51,10 +51,17 @@ final class UsageMonitor: ObservableObject {
     @Published private(set) var accounts: [StoredAccount] = []
     @Published private(set) var isRefreshing = false
     @Published private(set) var lastRefresh: Date?
+    /// When each window will run out at the current pace (key: entry id | window).
+    @Published private(set) var forecasts: [String: Date] = [:]
+
+    /// Where limit warnings go. Set by the controller.
+    weak var alerts: AlertCenter?
 
     private let defaults = UserDefaults(suiteName: "dev.notchling.pet") ?? .standard
     private var secretCache: [String: String] = [:]
     private var loop: Task<Void, Never>?
+    private var history = UsageHistory()
+    private var alerted = Set<String>()
 
     static let refreshEvery: Double = 180
 
@@ -63,6 +70,16 @@ final class UsageMonitor: ObservableObject {
            let saved = try? JSONDecoder().decode([StoredAccount].self, from: data) {
             accounts = saved
         }
+        if let data = defaults.data(forKey: "usageHistory"),
+           let saved = try? JSONDecoder().decode(UsageHistory.self, from: data) {
+            history = saved
+        }
+        alerted = Set(defaults.stringArray(forKey: "usageAlerted") ?? [])
+    }
+
+    /// Recent 5-hour percentages for the little graph in the panel.
+    func sparkline(for entryID: String) -> [Double] {
+        history.samples(entryID, .session).map(\.p)
     }
 
     /// Highest percentage across every plan window, for the little ring in the notch.
@@ -111,8 +128,40 @@ final class UsageMonitor: ObservableObject {
             }
         }
 
+        let now = Date()
+        let previous = entries
         entries = results
-        lastRefresh = Date()
+        lastRefresh = now
+
+        // History → pace forecasts → alerts.
+        history.record(results, at: now)
+        var nextForecasts: [String: Date] = [:]
+        for entry in results where entry.status == nil {
+            for kind in LimitWindow.allCases {
+                guard let window = kind.window(of: entry),
+                      let eta = UsageForecaster.limitTime(window: window, kind: kind,
+                                                          samples: history.samples(entry.id, kind), now: now)
+                else { continue }
+                nextForecasts[LimitWindow.key(entry.id, kind)] = eta
+            }
+        }
+        forecasts = nextForecasts
+
+        // Skip alerts on the very first refresh so launching doesn't shout about old news.
+        if !previous.isEmpty {
+            for alert in UsageAlertRules.check(previous: previous, current: results,
+                                               forecasts: nextForecasts, alerted: &alerted, now: now) {
+                alerts?.post(alert)
+            }
+        } else {
+            _ = UsageAlertRules.check(previous: [], current: results, forecasts: nextForecasts,
+                                      alerted: &alerted, now: now)
+        }
+
+        if let data = try? JSONEncoder().encode(history) {
+            defaults.set(data, forKey: "usageHistory")
+        }
+        defaults.set(Array(alerted), forKey: "usageAlerted")
     }
 
     // MARK: Managing accounts

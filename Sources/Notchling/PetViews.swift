@@ -8,7 +8,11 @@ struct NotchRootView: View {
     @ObservedObject var brain: PetBrain
     @ObservedObject var spotify: SpotifyMonitor
     @ObservedObject var usage: UsageMonitor
-    let openAccounts: @MainActor () -> Void
+    @ObservedObject var library: SpotifyLibrary
+    @ObservedObject var claude: ClaudeSessionMonitor
+    let openSettings: @MainActor () -> Void
+    let onAlertTap: @MainActor (NotchAlert) -> Void
+    let onAlertDismiss: @MainActor (NotchAlert) -> Void
 
     var body: some View {
         let geometry = brain.geometry
@@ -21,7 +25,8 @@ struct NotchRootView: View {
                 Color.black
 
                 if brain.expanded {
-                    ExpandedPanel(brain: brain, spotify: spotify, usage: usage, openAccounts: openAccounts)
+                    ExpandedPanel(brain: brain, spotify: spotify, usage: usage, library: library,
+                                  claude: claude, openSettings: openSettings)
                         .frame(width: size.width, height: size.height)
                         .transition(.opacity.animation(.easeOut(duration: 0.2).delay(0.1)))
                 } else {
@@ -38,14 +43,26 @@ struct NotchRootView: View {
                         )
                         .position(brain.faceCenter)
 
-                        // Album art on the left of the chin, equalizer + usage ring on the right.
-                        ChinWidgets(
-                            width: size.width,
-                            centerY: brain.faceCenter.y,
-                            artwork: spotify.artwork,
-                            showMusic: brain.musicPlaying && brain.activity != .asleep,
-                            usage: brain.usageGlance
-                        )
+                        if let alert = brain.alert, brain.showingBanner {
+                            // Something to tell you: pops out beside the face.
+                            AlertBanner(
+                                alert: alert,
+                                width: size.width,
+                                centerY: brain.faceCenter.y,
+                                onTap: { onAlertTap(alert) },
+                                onDismiss: { onAlertDismiss(alert) }
+                            )
+                            .transition(.opacity)
+                        } else {
+                            // Album art on the left of the chin, equalizer + usage ring on the right.
+                            ChinWidgets(
+                                width: size.width,
+                                centerY: brain.faceCenter.y,
+                                artwork: spotify.artwork,
+                                showMusic: brain.musicPlaying && brain.activity != .asleep,
+                                usage: brain.usageGlance
+                            )
+                        }
                     }
                     .frame(width: size.width, height: size.height)
                     .transition(.opacity.animation(.easeOut(duration: 0.12)))
@@ -61,6 +78,62 @@ struct NotchRootView: View {
         .frame(width: geometry.canvasSize.width, height: geometry.canvasSize.height, alignment: .top)
         .animation(.spring(response: 0.38, dampingFraction: 0.72), value: size)
         .environment(\.colorScheme, .dark)
+    }
+}
+
+// MARK: - Alert banner (compact)
+
+struct AlertBanner: View {
+    let alert: NotchAlert
+    let width: CGFloat
+    let centerY: CGFloat
+    let onTap: () -> Void
+    let onDismiss: () -> Void
+
+    private var tint: Color {
+        switch alert.kind {
+        case .claudeNeedsYou: return UsageStyle.color(for: 70)
+        case .usageWarning: return UsageStyle.color(for: 90)
+        case .saved: return Color(red: 1.0, green: 0.42, blue: 0.62)
+        case .claudeDone, .usageReset: return UsageStyle.color(for: 0)
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: alert.symbol)
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(tint)
+                .frame(width: 16)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(alert.title)
+                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                    .foregroundStyle(Color.white)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if !alert.subtitle.isEmpty {
+                    Text(alert.subtitle)
+                        .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                        .foregroundStyle(Color.white.opacity(0.6))
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 4)
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(Color.white.opacity(0.5))
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.leading, 62)
+        .padding(.trailing, 10)
+        .frame(width: width, height: 36)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onTap)
+        .position(x: width / 2, y: centerY)
     }
 }
 

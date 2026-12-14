@@ -5,7 +5,7 @@ import SwiftUI
 
 /// Fixed measurements of the open panel (points, in the panel's own space).
 enum PanelLayout {
-    static let minWidth: CGFloat = 640
+    static let minWidth: CGFloat = 680
     static let widthOverNotch: CGFloat = 420
     static let topSection: CGFloat = 118       // pet + now playing
     static let header: CGFloat = 26            // "Claude usage" title row
@@ -113,12 +113,16 @@ final class NotchController {
     private let brain: PetBrain
     private let spotify: SpotifyMonitor
     private let usage: UsageMonitor
+    private let alerts: AlertCenter
+    private let claude: ClaudeSessionMonitor
+    private let library: SpotifyLibrary
     private let panel: NotchPanel
     private var accountsWindow: NSWindow?
     private var heartbeat: Task<Void, Never>?
     private var lastTick: Double
     private var lastScreenCheck: Double = 0
     private var lastSpotifyPoll: Double = 0
+    private var lastAlertPoll: Double = 0
     private var wasExpanded = false
 
     init() {
@@ -126,6 +130,9 @@ final class NotchController {
         brain = PetBrain(geometry: geometry)
         spotify = SpotifyMonitor()
         usage = UsageMonitor()
+        alerts = AlertCenter()
+        claude = ClaudeSessionMonitor(alerts: alerts)
+        library = SpotifyLibrary()
         panel = NotchPanel(
             contentRect: geometry.canvasFrame,
             styleMask: [.borderless, .nonactivatingPanel],
@@ -149,11 +156,18 @@ final class NotchController {
         panel.animationBehavior = .none
         panel.appearance = NSAppearance(named: .darkAqua)
 
+        usage.alerts = alerts
+        library.alerts = alerts
+
         let root = NotchRootView(
             brain: brain,
             spotify: spotify,
             usage: usage,
-            openAccounts: { [weak self] in self?.showAccounts() }
+            library: library,
+            claude: claude,
+            openSettings: { [weak self] in self?.showSettings() },
+            onAlertTap: { [weak self] alert in self?.open(alert) },
+            onAlertDismiss: { [weak self] alert in self?.alerts.resolve(alert.id) }
         )
         let host = FirstClickHostingView(rootView: root)
         host.sizingOptions = []
@@ -167,6 +181,7 @@ final class NotchController {
         brain.greet(now: CACurrentMediaTime())
         spotify.start()
         usage.start()
+        library.start()
 
         heartbeat = Task { @MainActor [weak self] in
             while !Task.isCancelled {
@@ -181,7 +196,16 @@ final class NotchController {
         brain.save()
     }
 
-    func showAccounts() {
+    /// Clicking an alert brings its app forward (e.g. the terminal running that Claude session).
+    func open(_ alert: NotchAlert) {
+        if let bundleID = alert.appBundleID,
+           let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first {
+            app.activate(options: [.activateAllWindows])
+        }
+        alerts.resolve(alert.id)
+    }
+
+    func showSettings() {
         if accountsWindow == nil {
             let window = NSWindow(
                 contentRect: NSRect(x: 0, y: 0, width: 560, height: 640),
@@ -189,9 +213,9 @@ final class NotchController {
                 backing: .buffered,
                 defer: false
             )
-            window.title = "Notchling · Claude accounts"
+            window.title = "Notchling settings"
             window.isReleasedWhenClosed = false
-            window.contentView = NSHostingView(rootView: AccountsView(usage: usage))
+            window.contentView = NSHostingView(rootView: AccountsView(usage: usage, claude: claude, library: library))
             window.center()
             accountsWindow = window
         }
@@ -218,6 +242,13 @@ final class NotchController {
         // "How long since any key went down?" needs no keylogging: we never
         // learn which key it was, only that one was pressed.
         let sinceKey = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
+        // Claude Code hook events and alert housekeeping, twice a second.
+        if now - lastAlertPoll > 0.5 {
+            lastAlertPoll = now
+            claude.poll()
+            alerts.expire()
+        }
+
         brain.update(
             now: now,
             dt: dt,
@@ -225,7 +256,8 @@ final class NotchController {
             secondsSinceKey: sinceKey,
             musicPlaying: spotify.isPlaying,
             usageGlance: usage.glance,
-            usageRows: usage.entries.count
+            usageRows: usage.entries.count,
+            alert: alerts.current
         )
 
         // Opening the panel freshens the numbers.

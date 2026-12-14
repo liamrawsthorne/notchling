@@ -1,6 +1,6 @@
 # Notchling
 
-A tiny pet that lives in your MacBook's notch. It also keeps an eye on Spotify and on your Claude usage.
+A tiny pet that lives in your MacBook's notch. It also keeps an eye on Spotify and on your Claude usage, and it pops out to tell you when Claude Code needs you.
 
 ## The pet
 
@@ -21,11 +21,29 @@ While Spotify plays, the album cover sits on the left of the pet's chin, little 
 - The buttons, and reading the exact position, use AppleScript. The first time, macOS asks whether Notchling (or Terminal, if you're using `swift run`) may control Spotify. If you said no, turn it on under System Settings → Privacy & Security → Automation.
 - It never launches Spotify by itself, except through the **Open Spotify** button.
 
+## Claude Code alerts
+
+When a Claude Code session needs your permission, or has a question, the pet pops out of the notch with the project name and what it wants ("my-app · wants to use Bash"), and keeps tapping on the glass until you deal with it. When a session finishes, you get a brief "finished — your turn". Click an alert to jump to the terminal that session runs in. Click × to dismiss it.
+
+To turn it on, open **Settings… → Claude Code alerts → Connect Claude Code**. This adds a small hook to the `settings.json` in `~/.claude`, and in any other `~/.claude-*` config folder. Your other settings and hooks are left alone, and the original is kept as `settings.json.notchling-backup`. The hook just drops each event into `~/.notchling/events` and returns immediately, so it never slows Claude Code down. **Disconnect** removes only Notchling's entries.
+
+## Spotify: save to your playlist
+
+A heart on the Now Playing card adds the current track to a playlist you choose, and fills in if the track is already there. Setting it up takes about a minute:
+
+1. In the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard), open your app (or create one) and add the redirect URI `http://127.0.0.1:43821/callback`.
+2. In **Settings… → Spotify**, paste the app's Client ID and click **Connect Spotify**. Approve in the browser tab that opens.
+3. Pick the playlist the heart should save to.
+
+Sign-in uses PKCE, so no client secret is needed. The refresh token is stored in your Keychain. Since February 2026, an app in Spotify's Development Mode only works for its owner and the people on its user list, and the owner needs Premium.
+
 ## Claude usage
 
 A small ring on the right of the chin shows whichever Claude limit is closest to running out: mint is fine, amber is getting close, red is nearly out. The panel lists every account with its 5-hour and weekly bars and when each resets. API organizations show spend for this month and today instead. If a limit is at 90% or more, the pet starts sweating. When a limit resets, it celebrates.
 
-Accounts come from three places. Click **Accounts…** in the panel to manage them.
+It also watches your pace. If you're on track to run out before a limit resets, the bar shows when (for example "out 15:40"), and you get an alert once you're within an hour of it. You also get alerts at 80% and 95%, and when a limit refills. A small graph shows the last few hours of the 5-hour limit.
+
+Accounts come from three places. Click **Settings…** in the panel to manage them.
 
 | Source | How it's found | What it shows |
 | --- | --- | --- |
@@ -82,10 +100,14 @@ That builds `Notchling.app`, which has no Dock icon. To start it automatically, 
 
 | File | What it does |
 | --- | --- |
-| `NotchController.swift` | Finds the notch, floats the click-through panel above the menu bar, runs the 30 Hz heartbeat, and opens the Accounts window |
+| `NotchController.swift` | Finds the notch, floats the click-through panel above the menu bar, runs the 30 Hz heartbeat, and opens Settings |
 | `PetBrain.swift` | The pet's state machine (moods, sleep, hunger, gaze, particles), plus its reactions to music and usage |
 | `PetViews.swift` | The notch-shaped body, the eyes, the chin widgets (cover, equalizer, usage ring) and the particles |
 | `PanelViews.swift` | The panel you get when hovering: pet stats, Now Playing and Claude usage |
 | `SpotifyMonitor.swift` | Spotify's notifications, AppleScript controls and cover art |
 | `UsageMonitor.swift` | Claude Code login discovery, the claude.ai and Admin API calls, and Keychain storage |
-| `AccountsView.swift` | The Accounts window |
+| `AccountsView.swift` | The Settings window |
+| `Alerts.swift` | The alert queue that the notch banner shows |
+| `ClaudeSessions.swift` | Installs the Claude Code hook and turns hook events into alerts |
+| `UsageInsights.swift` | Usage history, pace forecasts and limit alerts |
+| `SpotifyLibrary.swift` | Spotify Web API sign-in (PKCE with a local callback) and saving to a playlist |

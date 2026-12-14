@@ -1,11 +1,15 @@
 import AppKit
 import SwiftUI
 
-/// The "Accounts…" window: see what was found automatically, and add
-/// claude.ai accounts (session cookie) or API orgs (Admin API key).
+/// The Settings window: Claude Code alerts, Spotify, and the Claude accounts
+/// whose usage the notch tracks.
 @MainActor
 struct AccountsView: View {
     @ObservedObject var usage: UsageMonitor
+    @ObservedObject var claude: ClaudeSessionMonitor
+    @ObservedObject var library: SpotifyLibrary
+
+    @State private var playlistSelection = ""
 
     @State private var webLabel = ""
     @State private var webSecret = ""
@@ -16,6 +20,9 @@ struct AccountsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 26) {
+                claudeAlertsSection
+                spotifySection
+                Divider()
                 claudeCodeSection
                 webSection
                 adminSection
@@ -29,6 +36,113 @@ struct AccountsView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(minWidth: 520, minHeight: 560)
+    }
+
+    // MARK: Claude Code alerts
+
+    private var claudeAlertsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionTitle("Claude Code alerts", symbol: "hand.raised.fill",
+                         detail: "Pops out of the notch when a Claude Code session needs your permission or has finished. Click the alert to jump to its terminal.")
+
+            if claude.isConnected {
+                Text("Connected in \(claude.installedIn.joined(separator: ", ")).")
+                    .foregroundStyle(.secondary)
+                HStack {
+                    Button("Update hooks") { claude.connect() }
+                    Button("Disconnect", role: .destructive) { claude.disconnect() }
+                }
+            } else {
+                Button("Connect Claude Code") { claude.connect() }
+            }
+
+            if let problem = claude.problem {
+                Text(problem).foregroundStyle(.red)
+            }
+
+            Text("Connecting adds a small hook to each Claude Code config folder's settings.json and leaves your other settings alone. A copy of the original is kept next to it as settings.json.notchling-backup. Restart any Claude Code sessions that are already running so they pick it up.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    // MARK: Spotify
+
+    private var spotifySection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionTitle("Spotify: save to playlist", symbol: "heart.fill",
+                         detail: "Adds a heart to the Now Playing card that saves the current track to a playlist you pick.")
+
+            GroupBox {
+                VStack(alignment: .leading, spacing: 9) {
+                    Text("1. In the Spotify Developer Dashboard, open your app (or create one) and add this Redirect URI:")
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Text(SpotifyLibrary.redirectURI)
+                            .font(.system(.body, design: .monospaced))
+                            .textSelection(.enabled)
+                        Button("Copy") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(SpotifyLibrary.redirectURI, forType: .string)
+                        }
+                    }
+
+                    Text("2. Paste the app's Client ID and connect.")
+                    HStack {
+                        TextField("Client ID", text: $library.clientID)
+                        Button("Paste") { library.clientID = NSPasteboard.general.string(forType: .string) ?? "" }
+                    }
+                    HStack(spacing: 10) {
+                        Button(spotifyConnected ? "Reconnect" : "Connect Spotify") { library.connect() }
+                            .disabled(library.clientID.trimmingCharacters(in: .whitespaces).isEmpty
+                                      || library.status == .connecting)
+                        spotifyStatus
+                    }
+
+                    if spotifyConnected {
+                        Text("3. Choose where the heart saves to.")
+                        Picker("Playlist", selection: $playlistSelection) {
+                            Text("Choose a playlist…").tag("")
+                            ForEach(library.playlists) { playlist in
+                                Text(playlist.name).tag(playlist.id)
+                            }
+                        }
+                        .onAppear { playlistSelection = library.target?.id ?? "" }
+                        .onChange(of: playlistSelection) { id in
+                            guard id != (library.target?.id ?? "") else { return }
+                            library.choose(library.playlists.first { $0.id == id })
+                        }
+                        Button("Disconnect Spotify", role: .destructive) { library.disconnect() }
+                    }
+
+                    Text("Since February 2026, Spotify only lets an app in Development Mode be used by its owner and people on its user list, and the owner needs Premium.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(4)
+            }
+        }
+    }
+
+    private var spotifyConnected: Bool {
+        if case .connected = library.status { return true }
+        return false
+    }
+
+    @ViewBuilder
+    private var spotifyStatus: some View {
+        switch library.status {
+        case .notConnected:
+            Text("Not connected").foregroundStyle(.secondary)
+        case .connecting:
+            Text("Finish signing in in your browser…").foregroundStyle(.secondary)
+        case .connected(let name):
+            Text("Connected as \(name)").foregroundStyle(.green)
+        case .failed(let message):
+            Text(message).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     // MARK: Claude Code
