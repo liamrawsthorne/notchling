@@ -74,6 +74,9 @@ final class SpotifyMonitor: ObservableObject {
     @Published private(set) var artwork: NSImage?
     @Published private(set) var isRunning = false
     @Published private(set) var needsAutomationPermission = false
+    @Published private(set) var volume = 50          // 0–100
+    @Published private(set) var shuffling = false
+    @Published private(set) var repeating = false
 
     var isPlaying: Bool { nowPlaying?.isPlaying ?? false }
 
@@ -81,6 +84,9 @@ final class SpotifyMonitor: ObservableObject {
     private var workspaceObservers: [NSObjectProtocol] = []
     private var artworkTrackID: String?
     private var knownArtworkURL: [String: String] = [:]
+    /// After you seek, trust our own position for a moment: Spotify can report the old one briefly.
+    private var seekGraceUntil = Date.distantPast
+    private var lastVolumeSent = Date.distantPast
 
     private static var spotifyIsRunning: Bool {
         !NSRunningApplication.runningApplications(withBundleIdentifier: spotifyBundleID).isEmpty
@@ -132,17 +138,48 @@ final class SpotifyMonitor: ObservableObject {
     func next() { send("next track") }
     func previous() { send("previous track") }
 
+    /// Jump to a point in the track (seconds).
+    func seek(to seconds: Double) {
+        guard var track = nowPlaying, track.duration > 0 else { return }
+        let target = min(max(0, seconds), track.duration - 0.5)
+        track.position = target
+        track.positionAt = Date()
+        nowPlaying = track
+        seekGraceUntil = Date().addingTimeInterval(2)
+        send("set player position to \(String(format: "%.2f", target))")
+    }
+
+    /// Volume 0–100. While dragging, sends at most a few times a second; the final value always goes.
+    func setVolume(_ level: Int, final: Bool) {
+        let clamped = min(100, max(0, level))
+        volume = clamped
+        guard final || Date().timeIntervalSince(lastVolumeSent) > 0.15 else { return }
+        lastVolumeSent = Date()
+        send("set sound volume to \(clamped)", refreshAfter: final)
+    }
+
+    func toggleShuffle() {
+        shuffling.toggle()
+        send("set shuffling to \(shuffling)")
+    }
+
+    func toggleRepeat() {
+        repeating.toggle()
+        send("set repeating to \(repeating)")
+    }
+
     func launch() {
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: spotifyBundleID) else { return }
         NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
     }
 
-    private func send(_ command: String) {
+    private func send(_ command: String, refreshAfter: Bool = true) {
         guard SpotifyMonitor.spotifyIsRunning else { return }
         let line = "tell application id \"\(spotifyBundleID)\" to \(command)"
         Task {
             let result = await Task.detached { Shell.osascript([line]) }.value
             if case .denied = result { needsAutomationPermission = true }
+            guard refreshAfter else { return }
             try? await Task.sleep(nanoseconds: 400_000_000)
             await refresh()
         }
@@ -186,16 +223,31 @@ final class SpotifyMonitor: ObservableObject {
         guard parts.count >= 8 else { return }
 
         let trackID = parts[4]
-        let durationMs = Double(parts[5].replacingOccurrences(of: ",", with: ".")) ?? 0
-        let position = Double(parts[6].replacingOccurrences(of: ",", with: ".")) ?? 0
+        let duration = (SpotifyScript.number(parts[5]) ?? 0) / 1000
+        var position = SpotifyScript.number(parts[6]) ?? 0
+        // Some Spotify versions report the position in milliseconds.
+        if duration > 0, position > duration + 5, position / 1000 <= duration + 5 {
+            position /= 1000
+        }
         if !parts[7].isEmpty { knownArtworkURL[trackID] = parts[7] }
+
+        if parts.count >= 11 {
+            shuffling = parts[8] == "true"
+            repeating = parts[9] == "true"
+            if let level = SpotifyScript.number(parts[10]) { volume = Int(level.rounded()) }
+        }
+
+        // Just seeked? Keep our own position rather than a possibly stale one.
+        if Date() < seekGraceUntil, let current = nowPlaying, current.trackID == trackID {
+            position = current.currentPosition()
+        }
 
         nowPlaying = NowPlaying(
             trackID: trackID,
             title: parts[1],
             artist: parts[2],
             album: parts[3],
-            duration: durationMs / 1000,
+            duration: duration,
             position: position,
             positionAt: Date(),
             isPlaying: parts[0] == "playing"
@@ -254,6 +306,12 @@ final class SpotifyMonitor: ObservableObject {
 enum SpotifyScript {
     static let separator = "|~|"
 
+    /// AppleScript writes numbers in your locale ("12,5") and sometimes in
+    /// scientific notation ("8.8614E+4").
+    static func number(_ text: String) -> Double? {
+        Double(text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: "."))
+    }
+
     /// Never launches Spotify: it bails out unless it's already running.
     static let status: [String] = [
         "if application id \"\(spotifyBundleID)\" is running then",
@@ -266,7 +324,7 @@ enum SpotifyScript {
         "set art to artwork url of t",
         "end try",
         "set sep to \"\(separator)\"",
-        "return s & sep & (name of t) & sep & (artist of t) & sep & (album of t) & sep & (id of t) & sep & ((duration of t) as string) & sep & ((player position) as string) & sep & art",
+        "return s & sep & (name of t) & sep & (artist of t) & sep & (album of t) & sep & (id of t) & sep & ((duration of t) as string) & sep & ((player position) as string) & sep & art & sep & (shuffling as string) & sep & (repeating as string) & sep & ((sound volume) as string)",
         "end tell",
         "end if",
         "return \"notrunning\"",

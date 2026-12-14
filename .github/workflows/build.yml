@@ -6,6 +6,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Needed to publish releases (which is how the app updates itself).
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: macos-latest
@@ -21,12 +25,30 @@ jobs:
         run: swift build -c release
 
       - name: Package Notchling.app
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
         run: |
           bash make-app.sh
-          ditto -c -k --keepParent Notchling.app Notchling-app.zip
+          ditto -c -k --keepParent Notchling.app Notchling.zip
 
-      - name: Upload app
+      - name: Upload build artifact
         uses: actions/upload-artifact@v7
         with:
           name: Notchling-app
-          path: Notchling-app.zip
+          path: Notchling.zip
+
+      # Every push to main becomes a release tagged build-N. Installed copies of
+      # Notchling check for these and offer to update themselves.
+      - name: Publish release
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="$(git log -1 --pretty=%s)"
+          git log -1 --pretty=%B | grep -v -E '^(Co-Authored-By|Claude-Session):' > notes.txt || true
+          gh release create "build-${{ github.run_number }}" Notchling.zip \
+            --repo "${{ github.repository }}" \
+            --target "${{ github.sha }}" \
+            --title "$title" \
+            --notes-file notes.txt \
+            --latest

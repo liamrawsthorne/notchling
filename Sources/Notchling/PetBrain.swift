@@ -388,6 +388,9 @@ final class PetBrain: ObservableObject {
                     lovedUntil = now + 1.6
                     spawnWord("saved!", now: now)
                     spawnHearts(now: now)
+                case .update:
+                    surprisedUntil = now + 0.8
+                    spawnWord("new me!", now: now)
                 }
             }
         }

@@ -7,15 +7,17 @@ struct NotchAlert: Identifiable, Equatable, Sendable {
         case claudeDone         // a session finished its turn
         case usageWarning       // a limit is getting close (or will be soon)
         case usageReset         // a limit just refilled
+        case update             // a new build of Notchling is ready
         case saved              // track saved to your playlist
 
         /// Higher shows first.
         var priority: Int {
             switch self {
-            case .claudeNeedsYou: return 4
-            case .usageWarning: return 3
-            case .claudeDone: return 2
-            case .usageReset: return 1
+            case .claudeNeedsYou: return 5
+            case .usageWarning: return 4
+            case .claudeDone: return 3
+            case .usageReset: return 2
+            case .update: return 1
             case .saved: return 0
             }
         }
@@ -27,6 +29,7 @@ struct NotchAlert: Identifiable, Equatable, Sendable {
             case .usageWarning: return 25
             case .claudeDone: return 12
             case .usageReset: return 8
+            case .update: return 20
             case .saved: return 3
             }
         }

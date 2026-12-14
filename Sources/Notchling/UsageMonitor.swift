@@ -210,36 +210,34 @@ final class UsageMonitor: ObservableObject {
 
 // MARK: - Keychain storage for the secrets you add
 
+/// Secrets live in your login keychain under "dev.notchling.secrets".
+///
+/// They're written and read through Apple's /usr/bin/security tool rather than
+/// directly. Notchling's builds aren't signed with a stable identity, so to
+/// macOS every update looks like a different app, and items locked to "this
+/// app only" would ask for your password after each update. Instead, items are
+/// created readable by your own apps (-A), which is the same protection a
+/// private file in your home folder has, but stored encrypted in the keychain.
 enum SecretStore {
     private static let service = "dev.notchling.secrets"
 
-    private static func baseQuery(_ account: String) -> [String: Any] {
-        [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-    }
-
     static func save(_ secret: String, account: String) -> Bool {
-        SecItemDelete(baseQuery(account) as CFDictionary)
-        var query = baseQuery(account)
-        query[kSecValueData as String] = Data(secret.utf8)
-        return SecItemAdd(query as CFDictionary, nil) == errSecSuccess
+        delete(account: account)
+        let result = Shell.run("/usr/bin/security", [
+            "add-generic-password", "-a", account, "-s", service, "-l", "Notchling", "-A", "-w", secret,
+        ])
+        return result.status == 0
     }
 
     static func read(account: String) -> String? {
-        var query = baseQuery(account)
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        let result = Shell.run("/usr/bin/security", ["find-generic-password", "-a", account, "-s", service, "-w"])
+        guard result.status == 0 else { return nil }
+        let value = result.out.trimmingCharacters(in: .newlines)
+        return value.isEmpty ? nil : value
     }
 
     static func delete(account: String) {
-        SecItemDelete(baseQuery(account) as CFDictionary)
+        _ = Shell.run("/usr/bin/security", ["delete-generic-password", "-a", account, "-s", service])
     }
 }
 

@@ -7,7 +7,7 @@ import SwiftUI
 enum PanelLayout {
     static let minWidth: CGFloat = 680
     static let widthOverNotch: CGFloat = 420
-    static let topSection: CGFloat = 118       // pet + now playing
+    static let topSection: CGFloat = 128       // pet + now playing
     static let header: CGFloat = 26            // "Claude usage" title row
     static let row: CGFloat = 26               // one account
     static let bottomPadding: CGFloat = 12
@@ -116,6 +116,7 @@ final class NotchController {
     private let alerts: AlertCenter
     private let claude: ClaudeSessionMonitor
     private let library: SpotifyLibrary
+    private let updater: Updater
     private let panel: NotchPanel
     private var accountsWindow: NSWindow?
     private var heartbeat: Task<Void, Never>?
@@ -133,6 +134,7 @@ final class NotchController {
         alerts = AlertCenter()
         claude = ClaudeSessionMonitor(alerts: alerts)
         library = SpotifyLibrary()
+        updater = Updater()
         panel = NotchPanel(
             contentRect: geometry.canvasFrame,
             styleMask: [.borderless, .nonactivatingPanel],
@@ -158,6 +160,7 @@ final class NotchController {
 
         usage.alerts = alerts
         library.alerts = alerts
+        updater.alerts = alerts
 
         let root = NotchRootView(
             brain: brain,
@@ -165,6 +168,7 @@ final class NotchController {
             usage: usage,
             library: library,
             claude: claude,
+            updater: updater,
             openSettings: { [weak self] in self?.showSettings() },
             onAlertTap: { [weak self] alert in self?.open(alert) },
             onAlertDismiss: { [weak self] alert in self?.alerts.resolve(alert.id) }
@@ -182,6 +186,7 @@ final class NotchController {
         spotify.start()
         usage.start()
         library.start()
+        updater.start()
 
         heartbeat = Task { @MainActor [weak self] in
             while !Task.isCancelled {
@@ -198,6 +203,10 @@ final class NotchController {
 
     /// Clicking an alert brings its app forward (e.g. the terminal running that Claude session).
     func open(_ alert: NotchAlert) {
+        if alert.kind == .update {
+            updater.install()
+            return
+        }
         if let bundleID = alert.appBundleID,
            let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first {
             app.activate(options: [.activateAllWindows])
@@ -215,7 +224,7 @@ final class NotchController {
             )
             window.title = "Notchling settings"
             window.isReleasedWhenClosed = false
-            window.contentView = NSHostingView(rootView: AccountsView(usage: usage, claude: claude, library: library))
+            window.contentView = NSHostingView(rootView: AccountsView(usage: usage, claude: claude, library: library, updater: updater))
             window.center()
             accountsWindow = window
         }

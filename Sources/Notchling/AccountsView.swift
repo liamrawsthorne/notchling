@@ -8,6 +8,7 @@ struct AccountsView: View {
     @ObservedObject var usage: UsageMonitor
     @ObservedObject var claude: ClaudeSessionMonitor
     @ObservedObject var library: SpotifyLibrary
+    @ObservedObject var updater: Updater
 
     @State private var playlistSelection = ""
 
@@ -20,6 +21,7 @@ struct AccountsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 26) {
+                updatesSection
                 claudeAlertsSection
                 spotifySection
                 Divider()
@@ -36,6 +38,49 @@ struct AccountsView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(minWidth: 520, minHeight: 560)
+    }
+
+    // MARK: Updates
+
+    private var updatesSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionTitle("Updates", symbol: "arrow.down.circle.fill",
+                         detail: "Notchling checks GitHub for new builds every few hours and can install them itself.")
+
+            Text("You're running \(updater.versionText).")
+
+            if let blocker = updater.blocker {
+                Text(blocker).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack(spacing: 10) {
+                switch updater.state {
+                case .available(let release):
+                    Button("Install build \(release.build)") { updater.install() }
+                        .disabled(updater.blocker != nil)
+                    Text(release.title).foregroundStyle(.secondary).lineLimit(1)
+                case .installing(let step):
+                    ProgressView().controlSize(.small)
+                    Text(step).foregroundStyle(.secondary)
+                case .checking:
+                    ProgressView().controlSize(.small)
+                    Text("Checking…").foregroundStyle(.secondary)
+                case .upToDate:
+                    Button("Check now") { Task { await updater.check() } }
+                    Text("Up to date.").foregroundStyle(.secondary)
+                case .failed(let message):
+                    Button("Check now") { Task { await updater.check() } }
+                    Text(message).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                case .idle:
+                    Button("Check now") { Task { await updater.check() } }
+                }
+            }
+
+            Text("After an update, macOS may ask once more for permission to control Spotify, because each build looks like a new app to it.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     // MARK: Claude Code alerts

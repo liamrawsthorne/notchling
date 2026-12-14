@@ -10,6 +10,7 @@ struct ExpandedPanel: View {
     @ObservedObject var usage: UsageMonitor
     @ObservedObject var library: SpotifyLibrary
     @ObservedObject var claude: ClaudeSessionMonitor
+    @ObservedObject var updater: Updater
     let openSettings: @MainActor () -> Void
 
     var body: some View {
@@ -46,7 +47,7 @@ struct ExpandedPanel: View {
 
             // Now playing
             MusicCard(spotify: spotify, library: library, openSettings: openSettings)
-                .frame(width: width - PanelLayout.musicX - inset, height: 92, alignment: .topLeading)
+                .frame(width: width - PanelLayout.musicX - inset, height: 104, alignment: .topLeading)
                 .padding(.leading, PanelLayout.musicX)
                 .padding(.top, top + 14)
 
@@ -57,7 +58,7 @@ struct ExpandedPanel: View {
                 .padding(.leading, inset)
                 .padding(.top, top + PanelLayout.topSection - 4)
 
-            UsageSection(usage: usage, claude: claude, openSettings: openSettings)
+            UsageSection(usage: usage, claude: claude, updater: updater, openSettings: openSettings)
                 .frame(width: width - inset * 2, alignment: .topLeading)
                 .padding(.leading, inset)
                 .padding(.top, top + PanelLayout.topSection + 2)
@@ -193,6 +194,8 @@ struct MusicCard: View {
     @ObservedObject var library: SpotifyLibrary
     let openSettings: @MainActor () -> Void
 
+    private static let accent = Color(red: 0.56, green: 0.98, blue: 0.86)
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let track = spotify.nowPlaying {
@@ -209,18 +212,39 @@ struct MusicCard: View {
                             .foregroundStyle(Color.white.opacity(0.6))
                             .lineLimit(1)
 
-                        ProgressLine(track: track)
+                        // Drag (or click) anywhere on the bar to jump.
+                        Scrubber(track: track) { seconds in spotify.seek(to: seconds) }
                             .padding(.top, 6)
 
-                        HStack(spacing: 14) {
+                        HStack(spacing: 8) {
+                            IconButton(symbol: "shuffle", size: 11,
+                                       tint: spotify.shuffling ? MusicCard.accent : Color.white.opacity(0.4)) {
+                                spotify.toggleShuffle()
+                            }
                             IconButton(symbol: "backward.fill") { spotify.previous() }
                             IconButton(symbol: track.isPlaying ? "pause.fill" : "play.fill", size: 15) {
                                 spotify.playPause()
                             }
                             IconButton(symbol: "forward.fill") { spotify.next() }
+                            IconButton(symbol: "repeat", size: 11,
+                                       tint: spotify.repeating ? MusicCard.accent : Color.white.opacity(0.4)) {
+                                spotify.toggleRepeat()
+                            }
+                            Spacer(minLength: 0)
                             SaveButton(track: track, library: library, openSettings: openSettings)
                         }
                         .padding(.top, 2)
+
+                        if spotify.needsAutomationPermission {
+                            notice("To control Spotify, allow it under System Settings → Privacy & Security → Automation.")
+                        } else if let problem = library.lastError {
+                            notice(problem)
+                        } else {
+                            VolumeRow(volume: spotify.volume) { level, final in
+                                spotify.setVolume(level, final: final)
+                            }
+                            .padding(.top, 1)
+                        }
                     }
                 }
             } else {
@@ -235,19 +259,131 @@ struct MusicCard: View {
                 if !spotify.isRunning {
                     PillButton(title: "Open Spotify", symbol: "play.circle.fill") { spotify.launch() }
                 }
+                if spotify.needsAutomationPermission {
+                    notice("To control Spotify, allow it under System Settings → Privacy & Security → Automation.")
+                }
             }
+        }
+    }
 
-            if spotify.needsAutomationPermission {
-                Text("To use the buttons, allow Spotify under System Settings → Privacy & Security → Automation.")
-                    .font(.system(size: 9.5, weight: .medium, design: .rounded))
-                    .foregroundStyle(UsageStyle.color(for: 70))
-                    .lineLimit(2)
-            } else if let problem = library.lastError {
-                Text(problem)
-                    .font(.system(size: 9.5, weight: .medium, design: .rounded))
-                    .foregroundStyle(UsageStyle.color(for: 70))
-                    .lineLimit(1)
+    private func notice(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 9.5, weight: .medium, design: .rounded))
+            .foregroundStyle(UsageStyle.color(for: 70))
+            .lineLimit(2)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Speaker – slider – speaker. Changes go to Spotify as you drag.
+struct VolumeRow: View {
+    let volume: Int
+    let onChange: (Int, Bool) -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "speaker.fill")
+                .font(.system(size: 8, weight: .bold))
+                .foregroundStyle(Color.white.opacity(0.45))
+            ThinSlider(
+                value: Double(volume) / 100,
+                onScrub: { fraction in onChange(Int((fraction * 100).rounded()), false) },
+                onCommit: { fraction in onChange(Int((fraction * 100).rounded()), true) }
+            )
+            .frame(width: 120, height: 12)
+            Image(systemName: "speaker.wave.3.fill")
+                .font(.system(size: 8, weight: .bold))
+                .foregroundStyle(Color.white.opacity(0.45))
+        }
+    }
+}
+
+/// Elapsed time – draggable bar – time left.
+struct Scrubber: View {
+    let track: NowPlaying
+    let onSeek: (Double) -> Void
+
+    /// Where you're dragging to (0–1), so the time updates as you scrub.
+    @State private var preview: Double?
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.5)) { context in
+            let duration = track.duration
+            let live = duration > 0 ? min(1, max(0, track.currentPosition(at: context.date) / duration)) : 0
+            let shown = (preview ?? live) * duration
+
+            HStack(spacing: 7) {
+                Text(Scrubber.clock(shown))
+                    .frame(width: 30, alignment: .trailing)
+                ThinSlider(
+                    value: live,
+                    onScrub: { fraction in preview = fraction },
+                    onCommit: { fraction in
+                        preview = nil
+                        if duration > 0 { onSeek(fraction * duration) }
+                    }
+                )
+                .frame(height: 14)
+                Text("-" + Scrubber.clock(max(0, duration - shown)))
+                    .frame(width: 34, alignment: .leading)
             }
+            .font(.system(size: 9, weight: .medium, design: .rounded).monospacedDigit())
+            .foregroundStyle(Color.white.opacity(0.5))
+        }
+    }
+
+    static func clock(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds > 0 else { return "0:00" }
+        let whole = Int(seconds)
+        return String(format: "%d:%02d", whole / 60, whole % 60)
+    }
+}
+
+/// A slim bar with a knob that grows while you drag it.
+struct ThinSlider: View {
+    let value: Double                       // 0–1
+    var onScrub: ((Double) -> Void)? = nil  // while dragging
+    let onCommit: (Double) -> Void          // when you let go
+
+    @State private var dragValue: Double?
+
+    var body: some View {
+        GeometryReader { proxy in
+            let width = max(1, proxy.size.width)
+            let shown = CGFloat(min(1, max(0, dragValue ?? value)))
+            let dragging = dragValue != nil
+            let knob: CGFloat = dragging ? 12 : 8
+            let track: CGFloat = dragging ? 5 : 3
+
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.white.opacity(0.16))
+                    .frame(height: track)
+                Capsule()
+                    .fill(Color.white.opacity(0.9))
+                    .frame(width: width * shown, height: track)
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: knob, height: knob)
+                    .shadow(color: Color.black.opacity(0.4), radius: 1)
+                    .offset(x: min(max(0, width * shown - knob / 2), width - knob))
+            }
+            .frame(width: width, height: proxy.size.height)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { drag in
+                        let fraction = Double(min(1, max(0, drag.location.x / width)))
+                        dragValue = fraction
+                        onScrub?(fraction)
+                    }
+                    .onEnded { drag in
+                        let fraction = Double(min(1, max(0, drag.location.x / width)))
+                        dragValue = nil
+                        onCommit(fraction)
+                    }
+            )
+            .animation(.easeOut(duration: 0.12), value: dragging)
         }
     }
 }
@@ -283,44 +419,13 @@ struct SaveButton: View {
     }
 }
 
-struct ProgressLine: View {
-    let track: NowPlaying
-
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.5)) { context in
-            let position = track.currentPosition(at: context.date)
-            let fraction = track.duration > 0 ? min(1, max(0, position / track.duration)) : 0
-
-            HStack(spacing: 6) {
-                Text(ProgressLine.clock(position))
-                    .frame(width: 30, alignment: .trailing)
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.15))
-                    Capsule().fill(Color.white.opacity(0.85))
-                        .frame(width: 110 * CGFloat(fraction))
-                }
-                .frame(width: 110, height: 3)
-                Text(ProgressLine.clock(track.duration))
-                    .frame(width: 30, alignment: .leading)
-            }
-            .font(.system(size: 9, weight: .medium, design: .rounded).monospacedDigit())
-            .foregroundStyle(Color.white.opacity(0.5))
-        }
-    }
-
-    static func clock(_ seconds: Double) -> String {
-        guard seconds.isFinite, seconds > 0 else { return "0:00" }
-        let whole = Int(seconds)
-        return String(format: "%d:%02d", whole / 60, whole % 60)
-    }
-}
-
 // MARK: - Claude usage
 
 @MainActor
 struct UsageSection: View {
     @ObservedObject var usage: UsageMonitor
     @ObservedObject var claude: ClaudeSessionMonitor
+    @ObservedObject var updater: Updater
     let openSettings: @MainActor () -> Void
 
     var body: some View {
@@ -351,6 +456,15 @@ struct UsageSection: View {
 
                 IconButton(symbol: "arrow.clockwise", size: 10) {
                     Task { await usage.refresh() }
+                }
+                if case .installing(let step) = updater.state {
+                    Text(step)
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .foregroundStyle(Color.white.opacity(0.6))
+                } else if let release = updater.availableRelease, updater.blocker == nil {
+                    PillButton(title: "Update to build \(release.build)", symbol: "arrow.down.circle.fill") {
+                        updater.install()
+                    }
                 }
                 PillButton(title: "Settings…", symbol: "gearshape.fill") {
                     openSettings()

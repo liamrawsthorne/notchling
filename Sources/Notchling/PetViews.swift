@@ -10,6 +10,7 @@ struct NotchRootView: View {
     @ObservedObject var usage: UsageMonitor
     @ObservedObject var library: SpotifyLibrary
     @ObservedObject var claude: ClaudeSessionMonitor
+    @ObservedObject var updater: Updater
     let openSettings: @MainActor () -> Void
     let onAlertTap: @MainActor (NotchAlert) -> Void
     let onAlertDismiss: @MainActor (NotchAlert) -> Void
@@ -26,7 +27,7 @@ struct NotchRootView: View {
 
                 if brain.expanded {
                     ExpandedPanel(brain: brain, spotify: spotify, usage: usage, library: library,
-                                  claude: claude, openSettings: openSettings)
+                                  claude: claude, updater: updater, openSettings: openSettings)
                         .frame(width: size.width, height: size.height)
                         .transition(.opacity.animation(.easeOut(duration: 0.2).delay(0.1)))
                 } else {
@@ -95,7 +96,7 @@ struct AlertBanner: View {
         case .claudeNeedsYou: return UsageStyle.color(for: 70)
         case .usageWarning: return UsageStyle.color(for: 90)
         case .saved: return Color(red: 1.0, green: 0.42, blue: 0.62)
-        case .claudeDone, .usageReset: return UsageStyle.color(for: 0)
+        case .claudeDone, .usageReset, .update: return UsageStyle.color(for: 0)
         }
     }
 

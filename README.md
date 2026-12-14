@@ -15,7 +15,11 @@ It peeks out from under the camera with two glowing eyes:
 
 ## Spotify
 
-While Spotify plays, the album cover sits on the left of the pet's chin, little equalizer bars bounce on the right, and the pet bobs along (it won't fall asleep during music). Hover over the notch to see the track, a progress bar, and back / play-pause / skip buttons.
+While Spotify plays, the album cover sits on the left of the pet's chin, little equalizer bars bounce on the right, and the pet bobs along (it won't fall asleep during music). Hover over the notch for the full player:
+
+- **A draggable progress bar:** drag the knob, or click anywhere on the bar, to jump. The time updates as you drag.
+- **Shuffle, back, play/pause, skip and repeat**, plus the save-to-playlist heart.
+- **A volume slider** that changes Spotify's volume as you drag.
 
 - Seeing what's playing needs no permission, because Notchling listens to the notification Spotify broadcasts whenever the track changes.
 - The buttons, and reading the exact position, use AppleScript. The first time, macOS asks whether Notchling (or Terminal, if you're using `swift run`) may control Spotify. If you said no, turn it on under System Settings → Privacy & Security → Automation.
@@ -72,11 +76,16 @@ The pet stays alive as long as that command keeps running. Stop it with Ctrl-C, 
 
 ### Or download a build
 
-Every push to `main` is built on a Mac by GitHub Actions.
+**[Download the latest Notchling.zip](https://github.com/liamrawsthorne/notchling/releases/latest/download/Notchling.zip)**. Unzip it and move `Notchling.app` to Applications.
 
-1. While signed in to GitHub, open the repo's **Actions** tab and click the newest run that has a green tick.
-2. Under **Artifacts** at the bottom, click **Notchling-app**. The download is a zip containing another zip; unzip both to get `Notchling.app`, then move it to Applications.
-3. These builds aren't notarized, so macOS blocks the first launch. Try to open it once, then go to System Settings → Privacy & Security, scroll to **Security**, click **Open Anyway** and confirm. You only need to do this once. On macOS 15 or later, right-clicking and choosing Open no longer works for this. Alternatively, run `xattr -dr com.apple.quarantine /Applications/Notchling.app` in Terminal.
+The app isn't notarized, so macOS blocks the first launch. Try opening it once, then go to System Settings → Privacy & Security, scroll to **Security**, click **Open Anyway** and confirm. You only need to do this once. On macOS 15 or later, right-clicking and choosing Open no longer works for this. Alternatively, run `xattr -dr com.apple.quarantine /Applications/Notchling.app` in Terminal.
+
+### Updates
+
+Every push to `main` is built on a Mac by GitHub Actions and published as a release (`build-N`). Notchling checks for new releases every few hours. When there's one, it pops up "Update ready". Click it, or **Update** in the panel, and it downloads the new build, checks it, swaps itself out and relaunches. If anything goes wrong, the old copy is put back. Settings → Updates shows your build number and has **Check now**.
+
+- Updates only work for `Notchling.app` in a folder you can write to, such as Applications. They don't apply to `swift run`.
+- Each build is signed ad hoc, not with an Apple Developer ID, so to macOS every update looks like a new app. It may ask once more to let Notchling control Spotify. Keys you've saved stay readable, because they're stored for your own apps rather than locked to one build.
 
 ### Make it a real app
 
@@ -91,7 +100,7 @@ That builds `Notchling.app`, which has no Dock icon. To start it automatically, 
 
 - **Typing:** it never sees which keys you press. It reads the system's "seconds since the last key went down" timer, and that's the only keyboard information it has. The letters it eats are random. If it doesn't react to typing, allow your terminal (or Notchling.app) under Privacy & Security → Input Monitoring.
 - **Spotify:** track info stays on your Mac. Covers are fetched from Spotify's servers.
-- **Claude:** tokens and keys are only sent to `api.anthropic.com` or `claude.ai`. The secrets you add live in your Keychain, under `dev.notchling.secrets`.
+- **Claude and Spotify keys:** they're only sent to `api.anthropic.com`, `claude.ai` or Spotify. They live in your login keychain under `dev.notchling.secrets`, and are readable by apps you run without a prompt. That's the same protection as a private file in your home folder. It's needed because unsigned builds can't hold a stricter keychain lock across updates.
 
 ## Tweaks
 
@@ -114,4 +123,5 @@ That builds `Notchling.app`, which has no Dock icon. To start it automatically, 
 | `Alerts.swift` | The alert queue that the notch banner shows |
 | `ClaudeSessions.swift` | Installs the Claude Code hook and turns hook events into alerts |
 | `UsageInsights.swift` | Usage history, pace forecasts and limit alerts |
+| `Updater.swift` | Checks GitHub Releases, downloads and verifies the new build, and swaps it in |
 | `SpotifyLibrary.swift` | Spotify Web API sign-in (PKCE with a local callback) and saving to a playlist |
