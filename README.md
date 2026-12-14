@@ -72,7 +72,11 @@ The pet stays alive as long as that command keeps running. Stop it with Ctrl-C, 
 
 ### Or download a build
 
-Every push to `main` is built on a Mac by GitHub Actions. To get the app, open the latest run on the repo's **Actions** tab and download **Notchling-app** under Artifacts. These builds aren't notarized, so the first time you open one, right-click it and choose **Open**. Or clear the quarantine flag with `xattr -dr com.apple.quarantine Notchling.app`.
+Every push to `main` is built on a Mac by GitHub Actions.
+
+1. While signed in to GitHub, open the repo's **Actions** tab and click the newest run that has a green tick.
+2. Under **Artifacts** at the bottom, click **Notchling-app**. The download is a zip containing another zip; unzip both to get `Notchling.app`, then move it to Applications.
+3. These builds aren't notarized, so macOS blocks the first launch. Try to open it once, then go to System Settings → Privacy & Security, scroll to **Security**, click **Open Anyway** and confirm. You only need to do this once. On macOS 15 or later, right-clicking and choosing Open no longer works for this. Alternatively, run `xattr -dr com.apple.quarantine /Applications/Notchling.app` in Terminal.
 
 ### Make it a real app
 
