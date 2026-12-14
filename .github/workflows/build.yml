@@ -1,0 +1,30 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Toolchain
+        run: swift --version
+
+      - name: Build
+        run: swift build -c release
+
+      - name: Package Notchling.app
+        run: |
+          bash make-app.sh
+          ditto -c -k --keepParent Notchling.app Notchling-app.zip
+
+      - name: Upload app
+        uses: actions/upload-artifact@v7
+        with:
+          name: Notchling-app
+          path: Notchling-app.zip
